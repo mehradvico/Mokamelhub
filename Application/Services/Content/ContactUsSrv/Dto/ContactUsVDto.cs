@@ -4,6 +4,7 @@ using Application.Services.Content.ContactUsItemSrv.Dto;
 using Application.Services.Dto;
 using Application.Services.Filing.FileSrv.Dto;
 using Application.Services.ProductSrvs.ProductItemSrv.Dto;
+using System;
 using System.Collections.Generic;
 
 namespace Application.Services.Content.ContactUsSrv.Dto
@@ -15,6 +16,7 @@ namespace Application.Services.Content.ContactUsSrv.Dto
         public string Email { get; set; }
         public string Title { get; set; }
         public string Body { get; set; }
+        public DateTime CreateDate { get; set; }
         public bool Status { get; set; }
         public long ContactUsGroupId { get; set; }
         public string Answer { get; set; }

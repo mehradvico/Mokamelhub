@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Persistence.Interface;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -15,13 +16,17 @@ namespace Application.Services.Order.SnappPaySrv
         private readonly IDataBaseContext _context;
         private readonly SnappPayOptions _options;
 
+        // id دسته -> id والد؛ برای پیدا کردن «نهایی‌ترین» دستهٔ هر محصول.
+        // در LoadOrderAsync پر می‌شود و Build از آن استفاده می‌کند.
+        private Dictionary<long, long?> _categoryParents;
+
         public SnappPayOrderBuilder(IDataBaseContext context, IOptions<SnappPayOptions> options)
         {
             _context = context;
             _options = options.Value;
         }
 
-        public Task<ProductOrder> LoadOrderAsync(string orderId, bool tracking = false)
+        public async Task<ProductOrder> LoadOrderAsync(string orderId, bool tracking = false)
         {
             var query = _context.ProductOrders
                 .Include(x => x.User)
@@ -31,12 +36,26 @@ namespace Application.Services.Order.SnappPaySrv
                         .ThenInclude(x => x.ProductItem)
                             .ThenInclude(x => x.Product)
                                 .ThenInclude(x => x.Category)
+                .Include(x => x.ProductOrderStores)
+                    .ThenInclude(x => x.ProductOrderItems)
+                        .ThenInclude(x => x.ProductItem)
+                            .ThenInclude(x => x.Product)
+                                .ThenInclude(x => x.Categories)
                 .AsQueryable();
 
             if (tracking)
                 query = query.AsTracking();
 
-            return query.FirstOrDefaultAsync(x => x.Id == orderId && !x.Deleted);
+            var order = await query.FirstOrDefaultAsync(x => x.Id == orderId && !x.Deleted);
+            if (order != null)
+            {
+                _categoryParents = await _context.Categories
+                    .AsNoTracking()
+                    .Where(c => !c.Deleted)
+                    .ToDictionaryAsync(c => c.Id, c => c.ParentId);
+            }
+
+            return order;
         }
 
         public SnappPayOrderPayload Build(ProductOrder order)
@@ -50,17 +69,19 @@ namespace Application.Services.Order.SnappPaySrv
 
             foreach (var store in activeStores)
             {
-                var shippingAmountRial = ToRial(store.DeliveryPrice);
+                // ارسال سمت ما همیشه «رایگان» یا «پس‌کرایه» است و هزینه‌ای در پرداخت اسنپ‌پی لحاظ نمی‌شود.
+                // پس ShippingAmount همیشه صفر است و جمع سبد فقط از آیتم‌ها محاسبه می‌شود.
+                if (store.DeliveryPrice > 0)
+                    throw new InvalidOperationException("هزینهٔ ارسال سفارش‌های اسنپ‌پی باید رایگان یا پس‌کرایه باشد.");
+
                 var cart = new SnappPayCartRequest
                 {
                     CartId = store.Id,
-                    // TotalAmount below always adds ShippingAmount/TaxAmount into the
-                    // cart total, so both "included" flags must stay true regardless
-                    // of the shipping amount's value (matches SnappPay's own sample
-                    // request in tmp/snapp_docs/Postman-Collection).
+                    // مثل نمونهٔ خود اسنپ‌پی (tmp/snapp_docs/Postman-Collection): هزینهٔ ارسال و مالیات
+                    // جدا از جمع آیتم‌ها محاسبه نمی‌شوند (ص ۱۴ مستند).
                     IsShipmentIncluded = true,
                     IsTaxIncluded = true,
-                    ShippingAmount = shippingAmountRial,
+                    ShippingAmount = 0,
                     TaxAmount = 0
                 };
 
@@ -74,7 +95,7 @@ namespace Application.Services.Order.SnappPaySrv
                         Amount = finalItemAmountRial,
                         Count = item.Count,
                         Name = Limit(product?.Name ?? item.Description ?? $"محصول {item.ProductItemId}", 255),
-                        Category = Limit(product?.Category?.Name ?? "مکمل", 255),
+                        Category = Limit(ResolveCategoryName(product) ?? "مکمل", 255),
                         CommissionType = (_options.CommissionType > 0 ? _options.CommissionType : 100).ToString()
                     });
 
@@ -168,6 +189,49 @@ namespace Application.Services.Order.SnappPaySrv
                 : Math.Round(rebateBasePrice * (order.Rebate.PriceValue / 100));
 
             return Math.Min(Math.Max(0, calculatedRebate), Math.Max(0, rebateBasePrice));
+        }
+
+        // اسنپ‌پی «نهایی‌ترین» دسته را می‌خواهد (مثلاً «وی پروتئین» نه «پروتئین»).
+        // محصول می‌تواند چند دسته داشته باشد؛ عمیق‌ترین دسته انتخاب می‌شود.
+        private string ResolveCategoryName(Product product)
+        {
+            if (product == null)
+                return null;
+
+            var candidates = (product.Categories ?? Enumerable.Empty<Category>())
+                .Append(product.Category)
+                .Where(c => c != null && !c.Deleted && !string.IsNullOrWhiteSpace(c.Name))
+                .GroupBy(c => c.Id)
+                .Select(g => g.First())
+                .ToList();
+
+            if (candidates.Count == 0)
+                return null;
+
+            return candidates
+                .OrderByDescending(GetCategoryDepth)
+                .ThenBy(c => c.Id == product.CategoryId ? 0 : 1)
+                .ThenBy(c => c.Id)
+                .First()
+                .Name;
+        }
+
+        private int GetCategoryDepth(Category category)
+        {
+            var depth = 0;
+            var parentId = category.ParentId;
+
+            // سقف ۲۰ برای جلوگیری از حلقهٔ احتمالی در دادهٔ والد/فرزند
+            while (parentId.HasValue && depth < 20)
+            {
+                depth++;
+                if (_categoryParents == null || !_categoryParents.TryGetValue(parentId.Value, out var next))
+                    break;
+
+                parentId = next;
+            }
+
+            return depth;
         }
 
         private static long ToRial(double toman)

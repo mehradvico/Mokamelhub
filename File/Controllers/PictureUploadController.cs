@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
-using SixLabors.ImageSharp.Formats.Bmp;
 using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.Formats.Webp;
@@ -20,16 +19,60 @@ namespace File.Controllers
     [Authorize]
     public class PictureUploadController : ControllerBase
     {
+        private const int MaxFileBytes = 5 * 1024 * 1024;
+        private const int MaxRequestBytes = MaxFileBytes + 64 * 1024;
         private readonly IPictureService pictureService;
-        public PictureUploadController(IPictureService pictureService)
+        private readonly IWebHostEnvironment environment;
+        private readonly ILogger<PictureUploadController> logger;
+
+        public PictureUploadController(IPictureService pictureService, IWebHostEnvironment environment,
+            ILogger<PictureUploadController> logger)
         {
             this.pictureService = pictureService;
+            this.environment = environment;
+            this.logger = logger;
         }
 
         [HttpPost]
-        [RequestSizeLimit(5 * 1024 * 1024)]
-        [RequestFormLimits(MultipartBodyLengthLimit = 5 * 1024 * 1024)]
-        public async Task<IActionResult> Post(IFormFile PictureFile)
+        [RequestSizeLimit(MaxRequestBytes)]
+        // Keep this bounded upload in memory. IIS shared hosts may not provide a
+        // writable user temp directory; the default 64 KiB spill fails before Post.
+        [RequestFormLimits(MemoryBufferThreshold = MaxRequestBytes, MultipartBodyLengthLimit = MaxFileBytes)]
+        public async Task<IActionResult> Post(IFormFile? PictureFile)
+        {
+            if (PictureFile == null || PictureFile.Length == 0)
+                return BadRequest(new BaseResultDto(false, Resource.Notification.FileNotAllow));
+            if (PictureFile.Length > MaxFileBytes)
+                return StatusCode(StatusCodes.Status413PayloadTooLarge,
+                    new BaseResultDto(false, "حداکثر حجم مجاز فایل ۵ مگابایت است."));
+
+            try
+            {
+                return await SavePictureAsync(PictureFile);
+            }
+            catch (UnknownImageFormatException)
+            {
+                return BadRequest(new BaseResultDto(false, "فرمت محتوای تصویر پشتیبانی نمی‌شود."));
+            }
+            catch (InvalidImageContentException)
+            {
+                return BadRequest(new BaseResultDto(false, "فایل تصویر خراب یا ناقص است."));
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                logger.LogError(ex, "Picture upload cannot write to the media directory");
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new BaseResultDto(false, "فایل‌سرور اجازهٔ نوشتن در پوشهٔ تصاویر را ندارد."));
+            }
+            catch (IOException ex)
+            {
+                logger.LogError(ex, "Picture upload storage failed");
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new BaseResultDto(false, "ذخیرهٔ تصویر روی دیسک فایل‌سرور انجام نشد."));
+            }
+        }
+
+        private async Task<IActionResult> SavePictureAsync(IFormFile PictureFile)
         {
             const int maxWidth = 8000;
             const int maxHeight = 8000;
@@ -45,11 +88,8 @@ namespace File.Controllers
             string[] allowPicExtensions = { ".jpg", ".jpeg", ".png", ".webp" };
             string[] allowVideoExtensions = { ".mp4", ".webm", ".ogg" };
 
-            if (PictureFile == null || PictureFile.Length <= 0)
-                return Ok(new BaseResultDto(false, Resource.Notification.Unsuccess));
-
             var now = DateTime.Now;
-            var extension = Path.GetExtension(PictureFile.FileName)?.ToLower();
+            var extension = Path.GetExtension(PictureFile.FileName)?.ToLowerInvariant();
 
             if (string.IsNullOrWhiteSpace(extension) ||
                 !(allowPicExtensions.Contains(extension) || allowVideoExtensions.Contains(extension)))
@@ -58,7 +98,10 @@ namespace File.Controllers
             var originalName = Path.GetFileName(PictureFile.FileName);
             var guid = Guid.NewGuid().ToString("N");
 
-            string filePath = Path.Combine("wwwroot", "Media", now.Year.ToString(), now.Month.ToString(), now.Day.ToString());
+            var webRoot = string.IsNullOrWhiteSpace(environment.WebRootPath)
+                ? Path.Combine(environment.ContentRootPath, "wwwroot") : environment.WebRootPath;
+            string filePath = Path.Combine(webRoot, "Media", now.Year.ToString(), now.Month.ToString(), now.Day.ToString());
+            string publicPath = $"/Media/{now.Year}/{now.Month}/{now.Day}";
             Directory.CreateDirectory(filePath);
 
             if (allowVideoExtensions.Contains(extension))
@@ -75,7 +118,7 @@ namespace File.Controllers
                     Extension = extension,
                     Name = guid + extension,
                     GuidName = guid,
-                    Url = filePath.Replace("wwwroot", "").Replace("\\", "/"),
+                    Url = publicPath,
                     OrginalName = originalName
                 };
 
@@ -83,8 +126,9 @@ namespace File.Controllers
                 return Ok(vr);
             }
 
-            await using var headerStream = PictureFile.OpenReadStream();
-            var info = await Image.IdentifyAsync(headerStream);
+            ImageInfo? info;
+            await using (var headerStream = PictureFile.OpenReadStream())
+                info = await Image.IdentifyAsync(headerStream);
             if (info == null)
                 return Ok(new BaseResultDto(false, Resource.Notification.FileNotAllow));
 
@@ -118,7 +162,7 @@ namespace File.Controllers
                 {
                     width = s.Value;
                     var ratio = image.Height / (float)image.Width;
-                    height = (int)(s.Value * ratio);
+                    height = Math.Max(1, (int)(s.Value * ratio));
                 }
 
                 using var clone = image.Clone(x => x.Resize(width, height));
@@ -136,7 +180,7 @@ namespace File.Controllers
                 Extension = ".webp",
                 Name = guid + ".webp",
                 GuidName = guid,
-                Url = filePath.Replace("wwwroot", "").Replace("\\", "/"),
+                Url = publicPath,
                 OrginalName = originalName
             };
 

@@ -45,7 +45,9 @@ namespace Application.Services.ProductSrvs.ProductRelateSrv
         }
         public BaseResultDto<ProductRelateVDto> GetForProduct(ProductRelateDto dto)
         {
-            var query = _context.ProductRelates.Include(s => s.RelatedProduct).ThenInclude(s => s.Category).Where(s => s.ProductId == dto.ProductId);
+            var query = _context.ProductRelates.Include(s => s.RelatedProduct).ThenInclude(s => s.Category)
+                .Include(s => s.RelatedProduct).ThenInclude(s => s.Picture)
+                .Where(s => s.ProductId == dto.ProductId);
             if (!string.IsNullOrEmpty(dto.Label))
             {
                 query = query.Where(s => s.Label == dto.Label);

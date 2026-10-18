@@ -62,7 +62,7 @@ namespace Application.Services.Order.PaymentGatewaySrv.Gateways
                     DiscountAmount = payload.Request.DiscountAmount,
                     ExternalSourceAmount = payload.Request.ExternalSourceAmount,
                     Mobile = NormalizeMobile(order.User?.Mobile ?? dto.User?.Mobile),
-                    ForcedPaymentMethodTypes = _options.PaymentMethodTypes?.Where(x => !string.IsNullOrWhiteSpace(x)).ToList(),
+                    ForcedPaymentMethodTypes = GetForcedPaymentMethodTypes(),
                     ReturnUrl = dto.CallbackUrl,
                     TransactionId = transactionId
                 };
@@ -114,79 +114,152 @@ namespace Application.Services.Order.PaymentGatewaySrv.Gateways
             if (string.Equals(payment.GatewayStatus, "SETTLE", StringComparison.OrdinalIgnoreCase))
                 return CallbackSuccess(payment, transactionId, callbackAmount, payment.GatewayVerifiedAt, payment.GatewaySettledAt);
 
+            // طبق مستند (ص ۹) سرویس Verify فقط یک بار فراخوانی می‌شود؛ اگر کاربر چند بار به آدرس بازگشت
+            // برگردد یا تراکنش قبلاً Verify شده باشد، Verify دوباره زده نمی‌شود و مستقیم وضعیت استعلام می‌شود.
+            return await ReconcileAsync(payment, transactionId, callbackAmount, verifyFirst: !IsAlreadyVerified(payment));
+        }
+
+        public async Task<GatewayCallbackResultDto> VerifyPendingAsync(Payment payment, Merchant merchant)
+        {
+            if (payment == null || string.IsNullOrWhiteSpace(payment.Token) || string.IsNullOrWhiteSpace(payment.GatewayTransactionId))
+                return CallbackFailure("اطلاعات تراکنش اسنپ‌پی ناقص است.", false, payment?.GatewayStatus);
+
+            if (payment.GatewayAmountRial == null)
+                return CallbackFailure("مبلغ تراکنش اسنپ‌پی ثبت نشده است.", false, payment.GatewayStatus);
+
+            var amountRial = payment.GatewayAmountRial.Value;
+            if (string.Equals(payment.GatewayStatus, "SETTLE", StringComparison.OrdinalIgnoreCase))
+                return CallbackSuccess(payment, payment.GatewayTransactionId, amountRial, payment.GatewayVerifiedAt, payment.GatewaySettledAt);
+
+            // بدون Verify اولیه: ابتدا وضعیت از اسنپ‌پی استعلام می‌شود (ص ۱۹ تا ۲۱ مستند) و بر اساس آن
+            // تراکنش تا Settle جلو می‌رود یا ناموفق اعلام می‌شود.
+            return await ReconcileAsync(payment, payment.GatewayTransactionId, amountRial, verifyFirst: false);
+        }
+
+        // ماشین حالت Verify/Settle طبق مستند اسنپ‌پی (ص ۱۹ تا ۲۱) که هم کالبک و هم «بررسی مجدد» از آن استفاده می‌کنند.
+        private async Task<GatewayCallbackResultDto> ReconcileAsync(Payment payment, string transactionId, long amountRial, bool verifyFirst)
+        {
             var verifiedAt = payment.GatewayVerifiedAt;
-            var verify = await _client.VerifyAsync(payment.Token);
-            var currentStatus = verify.IsSuccess ? "VERIFY" : null;
-            if (verify.IsSuccess)
-                verifiedAt ??= DateTime.Now;
+            string status = null;
+            string verifyError = null;
 
-            if (!verify.IsSuccess)
+            // مرحله ۱ (ص ۲۰): فراخوانی Verify با Timeout (TimeoutSeconds در تنظیمات، پیش‌فرض ۳۰ ثانیه)
+            if (verifyFirst)
             {
-                var statusResult = await _client.GetPaymentStatusAsync(payment.Token);
-                if (!statusResult.IsSuccess)
-                    return CallbackFailure(verify.ErrorMessage ?? statusResult.ErrorMessage, false, payment.GatewayStatus);
-
-                currentStatus = NormalizeStatus(statusResult.Data?.Status);
-                if (!AmountMatches(statusResult.Data, payment.GatewayAmountRial))
-                    return CallbackFailure("مبلغ استعلام اسنپ‌پی با سفارش تطابق ندارد.", true, "FAILED");
-
-                if (currentStatus == "SETTLE")
-                    return CallbackSuccess(payment, transactionId, callbackAmount, verifiedAt, DateTime.Now);
-
-                if (currentStatus == "CANCEL" || currentStatus == "REVERT")
-                    return CallbackFailure($"تراکنش اسنپ‌پی در وضعیت {currentStatus} قرار دارد.", true, currentStatus);
-
-                if (currentStatus == "PENDING")
+                var verify = await _client.VerifyAsync(payment.Token);
+                if (verify.IsSuccess)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(2));
-                    verify = await _client.VerifyAsync(payment.Token);
-                    if (verify.IsSuccess)
-                    {
-                        currentStatus = "VERIFY";
-                        verifiedAt ??= DateTime.Now;
-                    }
-                    else
-                    {
-                        return CallbackFailure(verify.ErrorMessage, false, "PENDING");
-                    }
+                    status = "VERIFY";
+                    verifiedAt ??= DateTime.Now;
+                }
+                else
+                {
+                    verifyError = verify.ErrorMessage;
                 }
             }
 
-            if (currentStatus != "VERIFY")
-                return CallbackFailure($"وضعیت تراکنش اسنپ‌پی برای تسویه معتبر نیست: {currentStatus}", false, currentStatus);
-
-            var settle = await _client.SettleAsync(payment.Token);
-            if (settle.IsSuccess)
-                return CallbackSuccess(payment, transactionId, callbackAmount, verifiedAt, DateTime.Now);
-
-            var finalStatus = await _client.GetPaymentStatusAsync(payment.Token);
-            if (finalStatus.IsSuccess && AmountMatches(finalStatus.Data, payment.GatewayAmountRial))
+            // مرحله ۲: Verify پاسخ نداد (Timeout) یا خطا داد، یا قبلاً Verify شده → وضعیت را استعلام کن
+            if (status == null)
             {
-                var status = NormalizeStatus(finalStatus.Data?.Status);
-                if (status == "SETTLE")
-                    return CallbackSuccess(payment, transactionId, callbackAmount, verifiedAt, DateTime.Now);
+                var inquiry = await InquireAsync(payment, verifiedAt, verifyError, payment.GatewayStatus);
+                if (inquiry.Failure != null)
+                    return inquiry.Failure;
 
-                if (status == "CANCEL" || status == "REVERT")
-                    return CallbackFailure($"تراکنش اسنپ‌پی در وضعیت {status} قرار دارد.", true, status);
-
-                return CallbackFailure(settle.ErrorMessage, false, status);
+                status = inquiry.Status;
             }
 
-            return CallbackFailure(settle.ErrorMessage ?? finalStatus.ErrorMessage, false, "VERIFY");
+            // مرحله ۳: تصمیم‌گیری بر اساس وضعیت
+            var pendingRetries = 0;
+            while (status != "VERIFY")
+            {
+                if (status == "SETTLE")
+                    return CallbackSuccess(payment, transactionId, amountRial, verifiedAt, DateTime.Now);
+
+                if (status == "CANCEL" || status == "REVERT")
+                    return CallbackFailure($"تراکنش اسنپ‌پی در وضعیت {status} قرار دارد.", true, status, verifiedAt);
+
+                if (status != "PENDING")
+                    return CallbackFailure($"وضعیت تراکنش اسنپ‌پی برای تسویه معتبر نیست: {status}", false, status, verifiedAt);
+
+                // PENDING → دوباره Verify
+                if (pendingRetries++ >= MaxVerifyRetries)
+                    return CallbackFailure("تراکنش اسنپ‌پی هنوز در وضعیت PENDING است؛ کمی بعد دوباره بررسی کنید.", false, "PENDING", verifiedAt);
+
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                var again = await _client.VerifyAsync(payment.Token);
+                if (again.IsSuccess)
+                {
+                    status = "VERIFY";
+                    break;
+                }
+
+                var next = await InquireAsync(payment, verifiedAt, again.ErrorMessage, "PENDING");
+                if (next.Failure != null)
+                    return next.Failure;
+
+                status = next.Status;
+            }
+
+            verifiedAt ??= DateTime.Now;
+
+            // Settle (ص ۲۱): اگر Settle پاسخ False داد یا پاسخی نیامد، وضعیت را استعلام کن؛
+            // اگر هنوز VERIFY بود دوباره Settle بزن، و اگر SETTLE بود تراکنش موفق است.
+            var settle = await _client.SettleAsync(payment.Token);
+            if (settle.IsSuccess)
+                return CallbackSuccess(payment, transactionId, amountRial, verifiedAt, DateTime.Now);
+
+            for (var attempt = 0; attempt < MaxSettleRetries; attempt++)
+            {
+                var inquiry = await InquireAsync(payment, verifiedAt, settle.ErrorMessage, "VERIFY");
+                if (inquiry.Failure != null)
+                    return inquiry.Failure;
+
+                if (inquiry.Status == "SETTLE")
+                    return CallbackSuccess(payment, transactionId, amountRial, verifiedAt, DateTime.Now);
+
+                if (inquiry.Status == "CANCEL" || inquiry.Status == "REVERT")
+                    return CallbackFailure($"تراکنش اسنپ‌پی در وضعیت {inquiry.Status} قرار دارد.", true, inquiry.Status, verifiedAt);
+
+                if (inquiry.Status != "VERIFY")
+                    return CallbackFailure(settle.ErrorMessage, false, inquiry.Status, verifiedAt);
+
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                settle = await _client.SettleAsync(payment.Token);
+                if (settle.IsSuccess)
+                    return CallbackSuccess(payment, transactionId, amountRial, verifiedAt, DateTime.Now);
+            }
+
+            // آخرین استعلام بعد از آخرین تلاش Settle
+            var last = await InquireAsync(payment, verifiedAt, settle.ErrorMessage, "VERIFY");
+            if (last.Failure != null)
+                return last.Failure;
+
+            if (last.Status == "SETTLE")
+                return CallbackSuccess(payment, transactionId, amountRial, verifiedAt, DateTime.Now);
+
+            if (last.Status == "CANCEL" || last.Status == "REVERT")
+                return CallbackFailure($"تراکنش اسنپ‌پی در وضعیت {last.Status} قرار دارد.", true, last.Status, verifiedAt);
+
+            return CallbackFailure(settle.ErrorMessage, false, last.Status, verifiedAt);
         }
 
-        public Task<GatewayCallbackResultDto> VerifyPendingAsync(Payment payment, Merchant merchant)
+        // سرویس Get Payment Status (ص ۱۹): وضعیت را برمی‌گرداند یا یک نتیجهٔ ناموفق آمادهٔ برگشت.
+        private async Task<(string Status, GatewayCallbackResultDto Failure)> InquireAsync(
+            Payment payment, DateTime? verifiedAt, string preferredError, string failureStatus)
         {
-            // SnappPay already has a dedicated reconciliation flow (status/update/cancel)
-            // exposed through SnappPayService/SnappPayController — reuse that instead of
-            // duplicating the VERIFY/SETTLE state machine here.
-            return Task.FromResult(new GatewayCallbackResultDto
-            {
-                IsSuccess = false,
-                IsFinal = false,
-                ErrorMessage = "برای اسنپ‌پی از عملیات «استعلام وضعیت» در همان بخش سفارش استفاده کنید."
-            });
+            var result = await _client.GetPaymentStatusAsync(payment.Token);
+            if (!result.IsSuccess)
+                return (null, CallbackFailure(preferredError ?? result.ErrorMessage, false, failureStatus, verifiedAt));
+
+            if (!AmountMatches(result.Data, payment.GatewayAmountRial))
+                return (null, CallbackFailure("مبلغ استعلام اسنپ‌پی با سفارش تطابق ندارد.", true, "FAILED", verifiedAt));
+
+            return (NormalizeStatus(result.Data?.Status), null);
         }
+
+        private static bool IsAlreadyVerified(Payment payment) =>
+            payment.GatewayVerifiedAt != null ||
+            string.Equals(payment.GatewayStatus, "VERIFY", StringComparison.OrdinalIgnoreCase);
 
         private static GatewayStartResultDto Failure(string message) => new()
         {
@@ -207,13 +280,15 @@ namespace Application.Services.Order.PaymentGatewaySrv.Gateways
             Description = "پرداخت اسنپ‌پی با موفقیت Verify و Settle شد."
         };
 
-        private static GatewayCallbackResultDto CallbackFailure(string message, bool isFinal, string status) => new()
+        private static GatewayCallbackResultDto CallbackFailure(string message, bool isFinal, string status, DateTime? verifiedAt = null) => new()
         {
             IsSuccess = false,
             IsFinal = isFinal,
             ErrorMessage = message,
             Description = message,
-            GatewayStatus = status
+            GatewayStatus = status,
+            // اگر Verify انجام شده ولی Settle نه، زمان Verify ذخیره می‌شود تا تلاش بعدی Verify را تکرار نکند.
+            VerifiedAt = verifiedAt
         };
 
         private static bool AmountMatches(SnappPayPaymentStatusResponse status, long? expectedAmount) =>
@@ -232,6 +307,18 @@ namespace Application.Services.Order.PaymentGatewaySrv.Gateways
                 throw new InvalidOperationException("شماره موبایل سفارش برای اسنپ‌پی معتبر نیست.");
 
             return $"+98{digits}";
+        }
+
+        private const int MaxSettleRetries = 3;
+
+        // وضعیت PENDING در مستند یعنی «دوباره Verify»؛ حداکثر این تعداد بار تلاش می‌شود.
+        private const int MaxVerifyRetries = 3;
+
+        // اسنپ‌پی می‌خواهد این پارامتر در حالت عادی کلاً ارسال نشود؛ لیست خالی هم ارسال حساب می‌شود.
+        private System.Collections.Generic.List<string> GetForcedPaymentMethodTypes()
+        {
+            var types = _options.PaymentMethodTypes?.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+            return types != null && types.Count > 0 ? types : null;
         }
 
         private static string CreateTransactionId(long paymentId)

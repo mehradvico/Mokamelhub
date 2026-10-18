@@ -22,7 +22,6 @@ namespace Application.Services.Order.ProductOrderSrv.Dto
         public double DiscountPrice { get; set; }
         public double PaymentPrice { get; set; }
         public DateTime CreateDate { get; set; }
-        public string BonusCode { get; set; }
         public string UserDescription { get; set; }
         public string AdminDescription { get; set; }
         public string StateDescription { get; set; }
