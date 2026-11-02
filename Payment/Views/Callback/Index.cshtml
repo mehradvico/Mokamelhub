@@ -182,14 +182,8 @@
                         </div>
                     }
                 }
-                @if (!string.IsNullOrWhiteSpace(p.GatewayTransactionId))
-                {
-                    <div class="info-item">
-                        <span class="info-label">شناسه تراکنش اسنپ‌پی:</span>
-                        <span class="info-value">@p.GatewayTransactionId</span>
-                    </div>
-                }
-                else if (!string.IsNullOrWhiteSpace(refNumber))
+                @* شناسه تراکنش اسنپ‌پی به کاربر نمایش داده نمی‌شود *@
+                @if (string.IsNullOrWhiteSpace(p.GatewayTransactionId) && !string.IsNullOrWhiteSpace(refNumber))
                 {
                     <div class="info-item">
                         <span class="info-label">شماره پیگیری:</span>

@@ -74,6 +74,96 @@ namespace Application.Services.Order.SnappPaySrv
         public Task<SnappPayCallResult<SnappPayTransactionResponse>> CancelAsync(string paymentToken) =>
             SendAsync<SnappPayTransactionResponse>(HttpMethod.Post, "api/online/payment/v1/cancel", new SnappPayTokenRequest { PaymentToken = paymentToken });
 
+        // IP خروجی خود برنامه و پاسخ خام دریافت توکن را برمی‌گرداند؛ رمزها در خروجی نیستند.
+        public async Task<Dictionary<string, string>> DiagnoseAsync()
+        {
+            var result = new Dictionary<string, string>
+            {
+                ["enabled"] = _options.Enabled.ToString(),
+                ["baseUrl"] = _options.BaseUrl,
+                ["clientId"] = _options.ClientId,
+                ["userName"] = _options.UserName,
+                ["hasClientSecret"] = (!string.IsNullOrWhiteSpace(_options.ClientSecret)).ToString(),
+                ["hasPassword"] = (!string.IsNullOrWhiteSpace(_options.Password)).ToString()
+            };
+
+            foreach (var (key, url) in new[] { ("egressIpV4", "https://api.ipify.org"), ("egressIpAny", "https://api64.ipify.org") })
+            {
+                try
+                {
+                    using var client = CreateClient();
+                    result[key] = (await client.GetStringAsync(url)).Trim();
+                }
+                catch (Exception ex)
+                {
+                    result[key] = "error: " + ex.Message;
+                }
+            }
+
+            try
+            {
+                var host = new Uri(_options.BaseUrl).Host;
+                var addresses = await Dns.GetHostAddressesAsync(host);
+                result["snappPayDns"] = string.Join(", ", addresses.Select(x => x.ToString()));
+
+                // IP محلی که سیستم‌عامل برای مسیر رسیدن به اسنپ‌پی انتخاب می‌کند.
+                foreach (var address in addresses)
+                {
+                    using var socket = new System.Net.Sockets.Socket(address.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await socket.ConnectAsync(new IPEndPoint(address, 443), cts.Token);
+                    result[$"localEndpointTo_{address}"] = socket.LocalEndPoint?.ToString();
+                }
+            }
+            catch (Exception ex)
+            {
+                result["snappPayDns"] = "error: " + ex.Message;
+            }
+
+            try
+            {
+                result["serverNicIps"] = string.Join(", ", System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                    .Where(x => x.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+                    .SelectMany(x => x.GetIPProperties().UnicastAddresses)
+                    .Select(x => x.Address)
+                    .Where(x => !IPAddress.IsLoopback(x) && !x.IsIPv6LinkLocal)
+                    .Select(x => x.ToString()));
+            }
+            catch (Exception ex)
+            {
+                result["serverNicIps"] = "error: " + ex.Message;
+            }
+
+            try
+            {
+                RemoveCachedToken();
+                using var request = new HttpRequestMessage(HttpMethod.Post, BuildUri("api/online/v1/oauth/token"));
+                var basicValue = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_options.ClientId}:{_options.ClientSecret}"));
+                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicValue);
+                request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["grant_type"] = "password",
+                    ["scope"] = "online-merchant",
+                    ["username"] = _options.UserName,
+                    ["password"] = _options.Password
+                });
+
+                using var client = CreateClient();
+                using var response = await client.SendAsync(request);
+                var content = await response.Content.ReadAsStringAsync();
+                result["tokenHttpStatus"] = ((int)response.StatusCode).ToString();
+                result["tokenOk"] = (response.IsSuccessStatusCode && content.Contains("access_token")).ToString();
+                if (!response.IsSuccessStatusCode)
+                    result["tokenBody"] = content.Length > 300 ? content[..300] : content;
+            }
+            catch (Exception ex)
+            {
+                result["tokenError"] = ex.GetType().Name + ": " + ex.Message;
+            }
+
+            return result;
+        }
+
         private async Task<SnappPayCallResult<T>> SendAsync<T>(HttpMethod method, string path, object body = null)
         {
             var configError = ValidateConfiguration();
@@ -207,8 +297,13 @@ namespace Application.Services.Order.SnappPaySrv
 
                 if (!response.IsSuccessStatusCode || string.IsNullOrWhiteSpace(oauth?.AccessToken))
                 {
+                    _logger.LogWarning(
+                        "SnappPay OAuth failed. HttpStatus: {HttpStatus}, ContentType: {ContentType}, Body: {Body}",
+                        (int)response.StatusCode,
+                        response.Content.Headers.ContentType?.MediaType,
+                        content?.Length > 300 ? content[..300] : content);
                     var message = response.StatusCode == HttpStatusCode.Forbidden
-                        ? "دسترسی اسنپ‌پی رد شد؛ IP سرور هنوز Whitelist نشده است."
+                        ? $"درخواست دریافت توکن اسنپ‌پی با کد 403 رد شد ({(content?.Length > 100 ? content[..100] : content)})."
                         : "احراز هویت اسنپ‌پی ناموفق بود.";
                     return SnappPayCallResult<string>.Failure(message, (int)response.StatusCode);
                 }

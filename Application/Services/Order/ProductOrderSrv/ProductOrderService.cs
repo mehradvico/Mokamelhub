@@ -7,6 +7,7 @@ using Application.Common.Helpers.Iface;
 using Application.Common.Service;
 using Application.Services.Accounting.UserProductSrv.Iface;
 using Application.Services.Accounting.UserSrv.Iface;
+using Application.Services.Order.PaymentGatewaySrv.Gateways;
 using Application.Services.Order.ProductOrderOrderSrv.Dto;
 using Application.Services.Order.ProductOrderSrv.Dto;
 using Application.Services.Order.ProductOrderSrv.Iface;
@@ -118,6 +119,20 @@ namespace Application.Services.Order.ProductOrderSrv
             if (baseSearchDto.IsPaid.HasValue)
             {
                 query = query.Where(s => s.IsPaid == baseSearchDto.IsPaid.Value);
+            }
+            if (baseSearchDto.PaidOrNeedsInquiry == true)
+            {
+                // پرداخت‌شده‌ها + سفارش‌هایی که آخرین پرداختشان نقدی با زرین‌پال بوده و لغو صریح کاربر ثبت نشده
+                // (بازگشت ناموفق، خطای verify یا عدم بازگشت مرورگر) و باید از زرین‌پال استعلام شوند.
+                // سفارش‌های اسنپ‌پی در انتظار نمایش داده نمی‌شوند.
+                var zarinpalBankId = (long)MerchantEnum.zarinpal;
+                query = query.Where(s => s.IsPaid ||
+                                         s.Payments.OrderByDescending(p => p.Id).Take(1).Any(p =>
+                                             p.Merchant.BankId == zarinpalBankId &&
+                                             p.Token != null &&
+                                             p.GatewayTransactionId == null &&
+                                             p.GatewayStatus != ZarinPalGateway.UserCanceledGatewayStatus &&
+                                             p.Description != ZarinPalGateway.UserCanceledDescription));
             }
             if (baseSearchDto.StoreId.HasValue)
             {

@@ -13,5 +13,6 @@ namespace Application.Services.Order.SnappPaySrv.Iface
         Task<SnappPayCallResult<SnappPayPaymentStatusResponse>> GetPaymentStatusAsync(string paymentToken);
         Task<SnappPayCallResult<SnappPayTransactionResponse>> UpdateAsync(SnappPayUpdateRequest request);
         Task<SnappPayCallResult<SnappPayTransactionResponse>> CancelAsync(string paymentToken);
+        Task<Dictionary<string, string>> DiagnoseAsync();
     }
 }

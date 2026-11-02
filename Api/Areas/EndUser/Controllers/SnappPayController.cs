@@ -15,10 +15,19 @@ namespace Api.Areas.EndUser.Controllers
     public class SnappPayController : ControllerBase
     {
         private readonly ISnappPayService _snappPayService;
+        private readonly ISnappPayClient _snappPayClient;
 
-        public SnappPayController(ISnappPayService snappPayService)
+        public SnappPayController(ISnappPayService snappPayService, ISnappPayClient snappPayClient)
         {
             _snappPayService = snappPayService;
+            _snappPayClient = snappPayClient;
+        }
+
+        // موقت: تشخیص IP خروجی برای وایت‌لیست اسنپ‌پی؛ بعد از رفع مشکل حذف شود.
+        [HttpGet("diagnose")]
+        public async Task<IActionResult> Diagnose()
+        {
+            return Ok(await _snappPayClient.DiagnoseAsync());
         }
 
         [HttpGet("eligible")]

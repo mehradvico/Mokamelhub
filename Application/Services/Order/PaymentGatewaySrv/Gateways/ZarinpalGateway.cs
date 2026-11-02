@@ -25,6 +25,10 @@ namespace Application.Services.Order.PaymentGatewaySrv.Gateways
         private const string AllowedCallbackHost = "payment.mokamelhub.com";
         private const string AllowedCallbackPathPrefix = "/callback/";
 
+        // بازگشت از درگاه با Status != OK (لغو یا عدم پرداخت توسط کاربر)
+        public const string UserCanceledGatewayStatus = "NOK";
+        public const string UserCanceledDescription = "پرداخت توسط کاربر لغو شد یا ناموفق بود.";
+
         public ZarinPalGateway(HttpClient httpClient)
         {
             _httpClient = httpClient;
@@ -168,8 +172,9 @@ namespace Application.Services.Order.PaymentGatewaySrv.Gateways
                     {
                         IsSuccess = false,
                         Token = authority,
+                        GatewayStatus = UserCanceledGatewayStatus,
                         ErrorMessage = Resource.Notification.Unsuccess,
-                        Description = "پرداخت توسط کاربر لغو شد یا ناموفق بود."
+                        Description = UserCanceledDescription
                     };
                 }
 

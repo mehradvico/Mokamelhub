@@ -21,5 +21,9 @@ namespace Application.Services.Order.ProductOrderOrderSrv.Dto
         public bool? HasChildOrderId { get; set; }
         public bool? HasReserveDate { get; set; }
         public bool? IsPaid { get; set; }
+        /// <summary>
+        /// فقط سفارش‌های پرداخت‌شده + سفارش‌های زرین‌پالی که نیاز به استعلام دارند
+        /// </summary>
+        public bool? PaidOrNeedsInquiry { get; set; }
     }
 }

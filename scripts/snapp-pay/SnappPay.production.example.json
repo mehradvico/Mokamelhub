@@ -1,0 +1,13 @@
+{
+  "SnappPay": {
+    "Enabled": false,
+    "BaseUrl": "https://api.snapppay.ir/",
+    "ClientId": "mokamel-hub",
+    "ClientSecret": "",
+    "UserName": "mokamel-hub-purchase",
+    "Password": "",
+    "CommissionType": 100,
+    "TimeoutSeconds": 30,
+    "PaymentMethodTypes": []
+  }
+}
