@@ -26,6 +26,7 @@ namespace Application.Services.Order.ProductOrderOrderSrv.Dto
             this.HasReserveDate = dto.HasReserveDate;
             this.HasReserveDate = dto.HasReserveDate;
             this.IsPaid = dto.IsPaid;
+            this.PaymentGateway = dto.PaymentGateway;
         }
         public DateTime? DateFrom { get; set; }
         public DateTime? DateTo { get; set; }
@@ -39,6 +40,8 @@ namespace Application.Services.Order.ProductOrderOrderSrv.Dto
         public bool? HasChildOrderId { get; set; }
         public bool? HasReserveDate { get; set; }
         public bool? IsPaid { get; set; }
+        public MerchantEnum? PaymentGateway { get; set; }
+        public double TotalPaymentPrice { get; set; }
 
 
     }

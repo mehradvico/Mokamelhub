@@ -307,7 +307,7 @@ namespace Application.Maping
             CreateMap<ProductComment, ProductCommentVDto>().ForMember(x => x.UserIsLike, o => o.MapFrom(m => (m.CommentLikes != null && m.CommentLikes.Any()) ? (bool?)m.CommentLikes.First().IsLike : null)).ForMember(x => x.ProductName, o => o.MapFrom(m => m.Product.Name)); ;
             CreateMap<ProductLike, ProductLikeDto>().ReverseMap();
             CreateMap<ProductItemDto, ProductItem>().ForMember(dest => dest.Price, opt => opt.MapFrom(src => src.BasePrice)).ForMember(dest => dest.WholeSalePrice, opt => opt.MapFrom(src => src.WholeSalePrice)).ForMember(dest => dest.VarietyItem, opt => opt.Ignore()).ForMember(dest => dest.VarietyItem2, opt => opt.Ignore()).ForMember(dest => dest.Store, opt => opt.Ignore());
-            CreateMap<ProductItem, ProductItemDto>().ForMember(dest => dest.BasePrice, opt => opt.MapFrom(src => src.Price)).ForMember(dest => dest.WholeSalePrice, opt => opt.MapFrom(src => src.WholeSalePrice));
+            CreateMap<ProductItem, ProductItemDto>();
             CreateMap<ProductItem, ProductItemVDto>().ForMember(dest => dest.VarietyName, opt => opt.MapFrom(src => src.VarietyItem.Name));
             CreateMap<ProductItem, ProductItemFullVDto>();
             CreateMap<ProductItem, ProductItemShowVDto>();

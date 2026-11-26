@@ -17,6 +17,7 @@ namespace Application.Services.Order.ProductOrderSrv.Iface
         public bool? HasChildOrderId { get; set; }
         public bool? HasReserveDate { get; set; }
         public bool? IsPaid { get; set; }
+        public MerchantEnum? PaymentGateway { get; set; }
 
     }
 }

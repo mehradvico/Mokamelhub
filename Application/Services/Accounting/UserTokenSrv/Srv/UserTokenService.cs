@@ -7,10 +7,12 @@ using AutoMapper;
 using Entities.Entities.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Persistence.Interface;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
 using System.Security.Claims;
@@ -24,12 +26,14 @@ namespace Application.Services.Accounting.UserTokenSrv.Srv
         private readonly IDataBaseContext _context;
         private readonly IMapper mapper;
         private readonly IConfiguration configuration;
+        private readonly ILogger<UserTokenService> logger;
 
-        public UserTokenService(IDataBaseContext _context, IConfiguration configuration, IMapper mapper)
+        public UserTokenService(IDataBaseContext _context, IConfiguration configuration, IMapper mapper, ILogger<UserTokenService> logger)
         {
             this._context = _context;
             this.configuration = configuration;
             this.mapper = mapper;
+            this.logger = logger;
         }
         public UserTokenDto CreateToken(User user, bool isAdmin = false)
         {
@@ -94,6 +98,7 @@ namespace Application.Services.Accounting.UserTokenSrv.Srv
         }
         private CreateUserTokenDto CreateUserTokenDto(User user, bool isAdmin = false)
         {
+            var usesAdminLifetime = user.Role.Label == RoleEnum.Admin.ToString() && isAdmin;
             var createToken = new CreateUserTokenDto()
             {
                 UserId = user.Id,
@@ -103,12 +108,32 @@ namespace Application.Services.Accounting.UserTokenSrv.Srv
                 Issuer = configuration["JWtConfig:issuer"],
                 Audience = configuration["JWtConfig:audience"],
                 JwtKey = configuration["JWtConfig:key"],
-                TokenExpires = user.Role.Label == RoleEnum.Admin.ToString() && isAdmin ? configuration["JWtConfig:expires_admin_minutes"] : configuration["JWtConfig:expires_user_minutes"],
-                RefreshExpires = user.Role.Label == RoleEnum.Admin.ToString() && isAdmin ? configuration["JWtConfig:refresh_expires_admin_minutes"] : configuration["JWtConfig:refresh_expires_user_minutes"],
+                TokenExpires = ReadLifetimeMinutes(
+                    usesAdminLifetime ? "JWtConfig:expires_admin_minutes" : "JWtConfig:expires_user_minutes",
+                    fallbackMinutes: 100),
+                RefreshExpires = ReadLifetimeMinutes(
+                    usesAdminLifetime ? "JWtConfig:refresh_expires_admin_minutes" : "JWtConfig:refresh_expires_user_minutes",
+                    fallbackMinutes: 200),
                 Provider = "windows",
                 DeviceName = "zand"
             };
             return createToken;
+        }
+
+        private string ReadLifetimeMinutes(string settingName, int fallbackMinutes)
+        {
+            var configuredValue = configuration[settingName];
+            if (int.TryParse(configuredValue, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) &&
+                minutes > 0 && minutes <= 525600)
+            {
+                return minutes.ToString(CultureInfo.InvariantCulture);
+            }
+
+            logger.LogWarning(
+                "JWT lifetime setting {SettingName} is missing or invalid; using the safe default of {FallbackMinutes} minutes.",
+                settingName,
+                fallbackMinutes);
+            return fallbackMinutes.ToString(CultureInfo.InvariantCulture);
         }
         public async Task<BaseResultDto> SignOut(string token)
         {

@@ -32,7 +32,6 @@ namespace Api.Controllers
         /// <returns></returns>
         /// 
         [HttpGet("{id:long}")]
-        [CustomOutputCache(CacheTypeEnum.ProductOne)]
         [ProducesResponseType(typeof(BaseResultDto<ProductVDto>), 200)]
         public async Task<IActionResult> Get(long id)
         {
@@ -47,7 +46,6 @@ namespace Api.Controllers
         /// <returns></returns>
         /// 
         [HttpGet("{label}")]
-        [CustomOutputCache(CacheTypeEnum.ProductOne)]
         [ProducesResponseType(typeof(BaseResultDto<ProductVDto>), 200)]
         public async Task<IActionResult> Get(string label)
         {
@@ -60,7 +58,6 @@ namespace Api.Controllers
         /// جستجو
         /// </summary>
         [HttpGet]
-        [CustomOutputCache(CacheTypeEnum.ProductSearch)]
         [ProducesResponseType(typeof(ProductSearchDto), 200)]
         public IActionResult Get([FromQuery] ProductInputDto dto)
         {

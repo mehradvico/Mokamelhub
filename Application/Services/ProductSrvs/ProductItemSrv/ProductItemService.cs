@@ -58,6 +58,8 @@ namespace Application.Services.ProductSrvs.ProductItemSrv
                 item.BasePrice = productItem.BasePrice;
                 item.WholeSalePrice = productItem.WholeSalePrice;
                 item.Price = productItem.BasePrice;
+                item.VarietyItemId = productItem.VarietyItemId;
+                item.VarietyItem2Id = productItem.VarietyItem2Id;
                 item.Quantity = productItem.Quantity;
                 item.Active = productItem.Active;
 
@@ -86,9 +88,63 @@ namespace Application.Services.ProductSrvs.ProductItemSrv
         {
             try
             {
-                productItemListUpdate.ProductItems.ForEach(s => s.StoreId = productItemListUpdate.StoreId);
-                productItemListUpdate.ProductItems.ForEach(s => s.ProductId = productItemListUpdate.ProductId);
-                InsertOrUpdate(productItemListUpdate.ProductItems);
+                if (productItemListUpdate?.ProductItems == null || productItemListUpdate.ProductItems.Count == 0)
+                    return new BaseResultDto(false, "لیست ترکیب‌ها خالی است.");
+
+                var product = await _context.Products.AsNoTracking()
+                    .Where(p => p.Id == productItemListUpdate.ProductId && !p.Deleted)
+                    .Select(p => new { p.VarietyId, p.Variety2Id })
+                    .FirstOrDefaultAsync();
+                if (product == null) return new BaseResultDto(false, "محصول پیدا نشد.");
+
+                var existing = await _context.ProductItems.AsTracking()
+                    .Where(p => p.ProductId == productItemListUpdate.ProductId &&
+                                p.StoreId == productItemListUpdate.StoreId && !p.Deleted)
+                    .ToListAsync();
+                var validVarieties = await _context.VarietyItems.AsNoTracking()
+                    .Where(v => !v.Deleted && (v.VarietyId == product.VarietyId || v.VarietyId == product.Variety2Id))
+                    .Select(v => new { v.Id, v.VarietyId }).ToListAsync();
+                var firstIds = validVarieties.Where(v => v.VarietyId == product.VarietyId).Select(v => v.Id).ToHashSet();
+                var secondIds = validVarieties.Where(v => v.VarietyId == product.Variety2Id).Select(v => v.Id).ToHashSet();
+                var combinations = new HashSet<(long?, long?)>();
+                var ids = new HashSet<long>();
+
+                foreach (var dto in productItemListUpdate.ProductItems)
+                {
+                    if ((product.VarietyId.HasValue ? !dto.VarietyItemId.HasValue || !firstIds.Contains(dto.VarietyItemId.Value) : dto.VarietyItemId.HasValue) ||
+                        (product.Variety2Id.HasValue ? !dto.VarietyItem2Id.HasValue || !secondIds.Contains(dto.VarietyItem2Id.Value) : dto.VarietyItem2Id.HasValue))
+                        return new BaseResultDto(false, "تنوع یکی از ردیف‌ها ناقص یا نامعتبر است.");
+                    if (!combinations.Add((dto.VarietyItemId, dto.VarietyItem2Id)))
+                        return new BaseResultDto(false, "ترکیب تنوع تکراری است.");
+                    if (dto.Id > 0 && !ids.Add(dto.Id))
+                        return new BaseResultDto(false, "یک آیتم محصول چند بار ارسال شده است.");
+
+                    var item = dto.Id > 0 ? existing.FirstOrDefault(p => p.Id == dto.Id) : null;
+                    if (dto.Id > 0 && item == null)
+                        return new BaseResultDto(false, "آیتم محصول پیدا نشد.");
+                }
+                if (existing.Where(p => !ids.Contains(p.Id))
+                    .Any(p => combinations.Contains((p.VarietyItemId, p.VarietyItem2Id))))
+                    return new BaseResultDto(false, "این ترکیب تنوع قبلاً ثبت شده است.");
+
+                foreach (var dto in productItemListUpdate.ProductItems)
+                {
+                    var item = dto.Id > 0 ? existing.First(p => p.Id == dto.Id) : new ProductItem
+                    {
+                        ProductId = productItemListUpdate.ProductId,
+                        StoreId = productItemListUpdate.StoreId,
+                        SystemActive = true
+                    };
+                    item.VarietyItemId = dto.VarietyItemId;
+                    item.VarietyItem2Id = dto.VarietyItem2Id;
+                    item.BasePrice = dto.BasePrice;
+                    item.Price = dto.BasePrice;
+                    item.WholeSalePrice = dto.WholeSalePrice;
+                    item.Quantity = dto.Quantity;
+                    item.Active = dto.Active;
+                    if (dto.Id == 0) _context.ProductItems.Add(item);
+                }
+                await _context.SaveChangesAsync();
                 await _productService.UpdateProductPriceAsync(ProductUpdateTypeEnum.Product, Id: productItemListUpdate.ProductId.ToString());
                 return new BaseResultDto(true);
 

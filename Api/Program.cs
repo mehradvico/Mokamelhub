@@ -188,6 +188,7 @@ builder.Services.AddHangfire(configuration =>
 builder.Services.AddHangfireServer();
 
 var app = builder.Build();
+var exceptionLogLock = new SemaphoreSlim(1, 1);
 
 // Defense in depth: individual services already catch their own exceptions and
 // return ex.Message inside a BaseResultDto (a separate, much larger cleanup on
@@ -203,8 +204,49 @@ if (!app.Environment.IsDevelopment())
             var exceptionFeature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerPathFeature>();
             if (exceptionFeature?.Error != null)
             {
-                context.RequestServices.GetRequiredService<ILogger<Program>>()
-                    .LogError(exceptionFeature.Error, "Unhandled exception on {Path}", exceptionFeature.Path);
+                var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
+                var requestId = context.TraceIdentifier;
+                var exception = exceptionFeature.Error;
+
+                logger.LogError(
+                    exception,
+                    "Unhandled exception for {Method} {Path}. RequestId: {RequestId}",
+                    context.Request.Method,
+                    context.Request.Path,
+                    requestId);
+
+                context.Response.Headers["X-MokamelHub-RequestId"] = requestId;
+
+                try
+                {
+                    var logDirectory = Path.Combine(app.Environment.ContentRootPath, "logs");
+                    Directory.CreateDirectory(logDirectory);
+                    var logPath = Path.Combine(logDirectory, $"api-errors-{DateTime.UtcNow:yyyyMMdd}.jsonl");
+                    var logEntry = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        timestampUtc = DateTime.UtcNow,
+                        requestId,
+                        method = context.Request.Method,
+                        path = context.Request.Path.Value,
+                        exceptionType = exception.GetType().FullName,
+                        message = exception.Message,
+                        details = exception.ToString()
+                    });
+
+                    await exceptionLogLock.WaitAsync();
+                    try
+                    {
+                        await File.AppendAllTextAsync(logPath, logEntry + Environment.NewLine, Encoding.UTF8);
+                    }
+                    finally
+                    {
+                        exceptionLogLock.Release();
+                    }
+                }
+                catch (Exception logException)
+                {
+                    logger.LogError(logException, "Could not write the API exception log file for {RequestId}", requestId);
+                }
             }
 
             context.Response.StatusCode = StatusCodes.Status500InternalServerError;

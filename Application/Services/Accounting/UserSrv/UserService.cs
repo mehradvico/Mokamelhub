@@ -392,7 +392,8 @@ namespace Application.Services.UserSrv
             if (item.Password.IsLegacyPasswordHash())
             {
                 item.Password = plainPassword.ToPasswordHash();
-                _context.Users.Update(item);
+                // SignIn loads this user as a tracked entity. Updating it directly avoids
+                // marking the included Role graph as modified along with the password.
                 _context.SaveChanges();
             }
 

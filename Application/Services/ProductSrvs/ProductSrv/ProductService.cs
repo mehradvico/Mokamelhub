@@ -17,6 +17,7 @@ using Entities.Entities;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using NetTopologySuite.Geometries;
 using Persistence.Interface;
 using RestSharp;
@@ -35,16 +36,40 @@ namespace Application.Services.ProductSrvs.ProductSrv
         private readonly IProductCategoryService _productCategoryService;
         private readonly IProductPictureService _productPictureService;
         private readonly string connectionString;
+        private readonly ILogger<ProductService> _logger;
 
-        public ProductService(IDataBaseContext _context, IConfiguration config, IMapper mapper, ICategoryService categoryService, IProductCategoryService productCategoryService, IProductPictureService productPictureService)
+        public ProductService(IDataBaseContext _context, IConfiguration config, IMapper mapper, ICategoryService categoryService, IProductCategoryService productCategoryService, IProductPictureService productPictureService, ILogger<ProductService> logger)
         {
             this._context = _context;
             this.mapper = mapper;
             this._categoryService = categoryService;
             this._productCategoryService = productCategoryService;
             this._productPictureService = productPictureService;
+            this._logger = logger;
             this.connectionString = config.GetValue<string>(
             "connection");
+        }
+
+        private async Task IncrementVisitCountAsync(Product item)
+        {
+            try
+            {
+                var updatedRows = await _context.Products
+                    .Where(product => product.Id == item.Id)
+                    .ExecuteUpdateAsync(update => update.SetProperty(
+                        product => product.VisitCount,
+                        product => product.VisitCount + 1));
+
+                if (updatedRows > 0)
+                {
+                    item.VisitCount++;
+                }
+            }
+            catch (Exception ex)
+            {
+                // A visit counter is analytics; it must not make a product page fail.
+                _logger.LogWarning(ex, "Could not increment visit count for product {ProductId}", item.Id);
+            }
         }
 
         private IQueryable<Product> BaseSaerch(ProductInputDto searchDto)
@@ -106,9 +131,10 @@ namespace Application.Services.ProductSrvs.ProductSrv
                 var point = mapper.Map<Point>(searchDto.Distance);
                 query = query.Where(s => s.Location != null && s.Location.Distance(point) < searchDto.Distance.DistanceMeter);
             }
-            if (!string.IsNullOrEmpty(searchDto.Q))
+            if (!searchDto.IsAdmin && !string.IsNullOrWhiteSpace(searchDto.Q))
             {
-                query = query.Where(s => s.Name.Contains(searchDto.Q) || s.SecondName.Contains(searchDto.Q));
+                var term = searchDto.Q.Trim();
+                query = query.Where(s => s.Name.Contains(term) || s.SecondName.Contains(term) || s.ProductLabel.Contains(term));
             }
 
             if (searchDto.PriceFrom.HasValue)
@@ -226,6 +252,29 @@ namespace Application.Services.ProductSrvs.ProductSrv
         public ProductSearchDto Search(ProductInputDto baseSearchDto)
         {
             var model = BaseSaerch(baseSearchDto);
+            if (baseSearchDto.IsAdmin && !string.IsNullOrWhiteSpace(baseSearchDto.Q))
+            {
+                var terms = AdminProductSearchMatcher.Terms(baseSearchDto.Q);
+                if (terms.Length > 0)
+                {
+                    var exact = model;
+                    foreach (var term in terms)
+                        exact = exact.Where(product => product.Name.Contains(term) || product.ProductLabel.Contains(term));
+
+                    if (exact.Any())
+                        model = exact;
+                    else
+                    {
+                        var matchingIds = model
+                            .Select(product => new { product.Id, product.Name, product.ProductLabel })
+                            .AsEnumerable()
+                            .Where(product => AdminProductSearchMatcher.Matches(terms, product.Name, product.ProductLabel))
+                            .Select(product => product.Id)
+                            .ToArray();
+                        model = model.Where(product => matchingIds.Contains(product.Id));
+                    }
+                }
+            }
             return new ProductSearchDto(baseSearchDto, model, mapper);
         }
         public async Task<BaseResultDto<ProductDto>> FindAsyncDto(long id, long? storeId = null)
@@ -388,9 +437,7 @@ namespace Application.Services.ProductSrvs.ProductSrv
             {
                 if (visit)
                 {
-                    item.VisitCount++;
-                    _context.Products.Update(item); 
-                    await _context.SaveChangesAsync();
+                    await IncrementVisitCountAsync(item);
                 }
                 return new BaseResultDto<ProductVDto>(true, mapper.Map<ProductVDto>(item));
             }
@@ -407,9 +454,7 @@ namespace Application.Services.ProductSrvs.ProductSrv
             {
                 if (visit)
                 {
-                    item.VisitCount++;
-                    _context.Products.Update(item);
-                    await _context.SaveChangesAsync();
+                    await IncrementVisitCountAsync(item);
                 }
                 return new BaseResultDto<ProductVDto>(true, mapper.Map<ProductVDto>(item));
             }

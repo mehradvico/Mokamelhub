@@ -29,7 +29,6 @@ namespace Api.Controllers
         /// <returns></returns>
         /// 
         [ProducesResponseType(typeof(BaseResultDto<ProductRelateVDto>), 200)]
-        [CustomOutputCache(CacheTypeEnum.ProductRelated)]
         [HttpGet]
         public IActionResult Get([FromQuery] ProductRelateDto dto)
         {

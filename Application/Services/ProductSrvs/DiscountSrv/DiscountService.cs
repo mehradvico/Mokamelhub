@@ -33,12 +33,11 @@ namespace Application.Services.ProductSrvs.DiscountSrv
 
         public async Task SyncExpiredAsync()
         {
-            var expireds = _context.Discounts.AsTracking().Include(s => s.Type).Where(s => s.Active && s.EndDate.HasValue && s.EndDate.Value < DateTime.Now.Date).ToList();
+            var expireds = _context.Discounts.IgnoreAutoIncludes().AsTracking().Include(s => s.Type).Where(s => s.Active && s.EndDate.HasValue && s.EndDate.Value < DateTime.Now.Date).ToList();
 
             if (expireds.Any())
             {
                 expireds.ForEach(s => s.Active = false);
-                _context.Discounts.UpdateRange(expireds);
                 await _context.SaveChangesAsync();
 
                 foreach (var discount in expireds)
@@ -84,12 +83,13 @@ namespace Application.Services.ProductSrvs.DiscountSrv
         public async Task<BaseResultDto> ActiveAsync(DiscountDto discount)
         {
             var item = await _context.Discounts
+                .IgnoreAutoIncludes()
+                .AsTracking()
                 .Include(s => s.Type)
                 .FirstOrDefaultAsync(s => s.Id == discount.Id && !s.Deleted);
             if (item != null)
             {
                 item.Active = discount.Active;
-                _context.Discounts.Update(item);
                 await _context.SaveChangesAsync();
                 await UpdateDiscountsAsync(item);
 
@@ -100,14 +100,18 @@ namespace Application.Services.ProductSrvs.DiscountSrv
 
         public async Task<BaseResultDto> DeleteAsync(long id)
         {
+            // The default no-tracking query auto-loads ProductItem/Product and
+            // their shared campaign. Reattaching that graph with Update creates
+            // duplicate DiscountGroup instances. Track only the rule and its type.
             var item = await _context.Discounts
+                .IgnoreAutoIncludes()
+                .AsTracking()
                 .Include(s => s.Type)
                 .FirstOrDefaultAsync(s => s.Id == id && !s.Deleted);
             if (item != null)
             {
                 item.Deleted = true;
                 item.Active = false;
-                _context.Discounts.Update(item);
                 await _context.SaveChangesAsync();
 
                 await UpdateDiscountsAsync(item);
@@ -164,6 +168,7 @@ namespace Application.Services.ProductSrvs.DiscountSrv
                 }
                 var updateType = ProductUpdateTypeEnum.Store;
                 var updateId = discount.StoreId;
+                var isTargetedDiscount = false;
 
                 var type = await _codeService.GetByIdAsync(discount.TypeId);
                 if (type != null)
@@ -206,6 +211,7 @@ namespace Application.Services.ProductSrvs.DiscountSrv
                         discount.ProductItemId = null;
                         updateType = ProductUpdateTypeEnum.Product;
                         updateId = discount.ProductId.Value;
+                        isTargetedDiscount = true;
                     }
                     if (type.Label == DiscountTypeEnum.DiscountType_ProductItem.ToString())
                     {
@@ -219,12 +225,44 @@ namespace Application.Services.ProductSrvs.DiscountSrv
                         discount.ProductId = null;
                         updateType = ProductUpdateTypeEnum.ProductItem;
                         updateId = discount.ProductItemId.Value;
+                        isTargetedDiscount = true;
                     }
                 }
-                var item = mapper.Map<Discount>(discount);
-                await _context.Discounts.AddAsync(item);
+                if (isTargetedDiscount)
+                {
+                    var existing = await _context.Discounts.AsTracking()
+                        .Where(d => !d.Deleted && d.TypeId == discount.TypeId &&
+                            d.StoreId == discount.StoreId && d.ProductId == discount.ProductId &&
+                            d.ProductItemId == discount.ProductItemId)
+                        .OrderByDescending(d => d.Id)
+                        .ToListAsync();
+
+                    if (existing.Count > 0)
+                    {
+                        var current = existing[0];
+                        current.DiscountGroupId = discount.DiscountGroupId;
+                        current.Percent = discount.Percent;
+                        current.EndDate = discount.EndDate;
+                        current.Active = discount.Active;
+                        current.Synced = false;
+                        foreach (var duplicate in existing.Skip(1))
+                        {
+                            duplicate.Active = false;
+                            duplicate.Deleted = true;
+                        }
+                    }
+                    else
+                    {
+                        await _context.Discounts.AddAsync(mapper.Map<Discount>(discount));
+                    }
+                }
+                else
+                {
+                    await _context.Discounts.AddAsync(mapper.Map<Discount>(discount));
+                }
                 await _context.SaveChangesAsync();
                 await _productService.UpdateProductPriceAsync(updateType, Id: updateId.ToString());
+                await SetStoreMaxDiscountAsync(discount.StoreId);
 
                 return new BaseResultDto(true);
             }

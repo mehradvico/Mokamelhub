@@ -7,7 +7,11 @@ namespace Application.Services.ProductSrvs.ProductItemSrv.Dto
     public class ProductItemDto : Id_FieldDto
     {
         public long BasePrice { get; set; }
+        public long Price { get; set; }
         public long WholeSalePrice { get; set; }
+        public int DiscountPercent { get; set; }
+        public long? DiscountGroupId { get; set; }
+        public System.DateTime? DiscountEndDate { get; set; }
         public long? VarietyItemId { get; set; }
         public long? VarietyItem2Id { get; set; }
         public long ProductId { get; set; }

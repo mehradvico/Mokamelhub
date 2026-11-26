@@ -47,6 +47,7 @@ namespace Application.Services.ProductSrvs.ProductRelateSrv
         {
             var query = _context.ProductRelates.Include(s => s.RelatedProduct).ThenInclude(s => s.Category)
                 .Include(s => s.RelatedProduct).ThenInclude(s => s.Picture)
+                .Include(s => s.RelatedProduct).ThenInclude(s => s.ProductItems.Where(pi => !pi.Deleted && pi.Active && pi.SystemActive))
                 .Where(s => s.ProductId == dto.ProductId);
             if (!string.IsNullOrEmpty(dto.Label))
             {

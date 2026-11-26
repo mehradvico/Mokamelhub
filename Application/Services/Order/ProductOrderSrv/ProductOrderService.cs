@@ -112,6 +112,9 @@ namespace Application.Services.Order.ProductOrderSrv
         {
             var query = _context.ProductOrders.Include(s => s.Rebate).Include(s => s.Address).Include(s => s.DeliveryType).Include(s => s.PaymentType).Include(s => s.User).Include(s => s.ProductOrderState).Include(s => s.ProductOrderStatus).Include(s => s.PaymentType).Include(s => s.Payments).Include(s => s.ProductOrderStores).ThenInclude(s => s.ProductOrderItems).Where(s => s.Deleted == false).AsQueryable();
 
+            query = query.Include(s => s.Payments).ThenInclude(p => p.Merchant).ThenInclude(m => m.Bank)
+                .WithPaymentGateway(baseSearchDto.PaymentGateway);
+
             if (baseSearchDto.UserId.HasValue)
             {
                 query = query.Where(s => s.UserId.Equals(baseSearchDto.UserId));
@@ -217,7 +220,10 @@ namespace Application.Services.Order.ProductOrderSrv
                     break;
             }
 
-            return new ProductOrderSearchDto(baseSearchDto, query, mapper);
+            return new ProductOrderSearchDto(baseSearchDto, query, mapper)
+            {
+                TotalPaymentPrice = query.SuccessfulPayments().Sum(order => (double?)order.PaymentPrice) ?? 0
+            };
         }
 
         private static string NormalizeOrderSearchTerm(string value)

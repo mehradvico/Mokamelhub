@@ -214,7 +214,6 @@ namespace Application.Services.Order.CartSrv
                                  c.Count > c.ProductItem.Quantity))
                     {
                         item.Count = item.ProductItem.Quantity;
-                        _context.CartItems.Update(item);
                     }
 
                     var removedItems = cartStore.CartItems
@@ -242,7 +241,6 @@ namespace Application.Services.Order.CartSrv
                     RefreshRebate(cart);
                     cart.PaymentPrice = Math.Max(0, (cart.Price - cart.RebatePrice) + cart.DeliveryPrice);
                     cart.ItemCount = cartStore.ItemCount;
-                    _context.Carts.Update(cart);
                     await _context.SaveChangesAsync();
                 }
                 foreach (var removedstore in cart.CartStores.Where(s => s.CartItems.Any() == false))
@@ -299,7 +297,6 @@ namespace Application.Services.Order.CartSrv
                     if (cartItem != null)
                     {
                         cartItem.Count = cartUpdate.Count;
-                        _context.CartItems.Update(cartItem);
                     }
                     else
                     {
@@ -423,7 +420,6 @@ namespace Application.Services.Order.CartSrv
 
             cart.AddressId = cartUpdate.AddressId;
             cart.Address = null;
-            _context.Carts.Update(cart);
             await _context.SaveChangesAsync();
             return new BaseResultDto(isSuccess: true, val: Resource.Notification.Success);
         }
@@ -435,7 +431,6 @@ namespace Application.Services.Order.CartSrv
             }
             cart.Merchant = null;
             cart.MerchantId = cartUpdate.MerchantId;
-            _context.Carts.Update(cart);
             await _context.SaveChangesAsync();
             return new BaseResultDto(isSuccess: true, val: Resource.Notification.Success);
         }
@@ -451,7 +446,6 @@ namespace Application.Services.Order.CartSrv
                     cStore.Active = true;
                 else
                     cStore.Active = false;
-                _context.CartStores.Update(cStore);
             }
             await _context.SaveChangesAsync();
             return new BaseResultDto(isSuccess: true, val: Resource.Notification.Success);
@@ -471,7 +465,6 @@ namespace Application.Services.Order.CartSrv
                 cart.Rebate = null;
                 cart.RebateId = rebate.Data.Id;
                 cart.RebatePrice = rebate.Data.FinalPrice;
-                _context.Carts.Update(cart);
                 await _context.SaveChangesAsync();
                 return new BaseResultDto(isSuccess: true, val: Resource.Notification.Success);
             }
@@ -486,7 +479,6 @@ namespace Application.Services.Order.CartSrv
             if (string.IsNullOrEmpty(cartUpdate.BonusCode))
             {
                 cart.BonusCode = null;
-                _context.Carts.Update(cart);
                 await _context.SaveChangesAsync();
 
                 return new BaseResultDto(isSuccess: true, val: Resource.Notification.Success);
@@ -499,7 +491,6 @@ namespace Application.Services.Order.CartSrv
                 return new BaseResultDto(isSuccess: false, val: Resource.Notification.InvalidBonusCode);
             }
             cart.BonusCode = bonusUser.BonusCode;
-            _context.Carts.Update(cart);
             await _context.SaveChangesAsync();
 
             return new BaseResultDto(isSuccess: true, val: Resource.Notification.Success);
@@ -521,7 +512,6 @@ namespace Application.Services.Order.CartSrv
                 cartStore.DeliveryPrice = delivery.DeliveryPrice;
                 cart.DeliveryId = delivery.Id;
 
-                _context.CartStores.Update(cartStore);
                 _context.SaveChanges();
                 return new BaseResultDto(isSuccess: true, val: Resource.Notification.Success);
             }
@@ -544,12 +534,10 @@ namespace Application.Services.Order.CartSrv
                 cart.AddressId = null;
                 cart.DeliveryId = null;
                 cart.DeliveryPrice = 0;
-                _context.Carts.Update(cart);
                 foreach (var s in cart.CartStores)
                 {
                     s.Delivery = null;
                     s.DeliveryPrice = 0;
-                    _context.CartStores.Update(s);
                 }
                 await _context.SaveChangesAsync();
             }
@@ -565,7 +553,6 @@ namespace Application.Services.Order.CartSrv
         {
             cart.RebateId = null;
             cart.RebatePrice = 0;
-            _context.Carts.Update(cart);
             await _context.SaveChangesAsync();
         }
             private async Task CartRemoveDeliveryAsync(Cart cart)
@@ -573,7 +560,6 @@ namespace Application.Services.Order.CartSrv
             cart.Delivery = null;
             cart.DeliveryId = null;
             cart.DeliveryPrice = 0;
-            _context.Carts.Update(cart);
             await _context.SaveChangesAsync();
         }
         private async Task<BaseResultDto> CartRemoveBonusAsync(CartUpdateDto cartUpdate, Cart cart)
@@ -584,7 +570,6 @@ namespace Application.Services.Order.CartSrv
         private async Task CartRemoveBonusAsync(Cart cart)
         {
             cart.BonusCode = null;
-            _context.Carts.Update(cart);
             await _context.SaveChangesAsync();
         }
         private async Task<BaseResultDto> CartOrderAsync(CartUpdateDto cartUpdate, Cart cart)
